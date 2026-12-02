@@ -130,17 +130,21 @@ classdef SpikeWaveDetectorClass < handle
                 zscoresPerPeaksGrad = {};
                 indsPerPeak = {};
             end
-            %replace nans by zeros
-            originalData = data;
-            data(isnan(data)) = 0;
+            
+            originalData = data; % segments with nans in the original data (eg removed noise) are dealt with later
             
             % Detect IIS on NREM sleep
             if useSleepScoring
-                sleepScoring = sleepScoringVec;
-                data(sleepScoring ~= obj.NREM) = 0;
+                nremMask = (sleepScoringVec(:) == obj.NREM);
+                data(~nremMask) = NaN;
+            else
+                nremMask = true(size(data));
             end
-            zsAmp_all = zscore(data); % zscore over the entire NREM session   
+
+            zsAmp_all = (data - mean(data,'omitnan')) / std(data,'omitnan'); % zscore over the entire NREM session/clean data (zscore 'omitnan' is not supported in R2023a)   
             
+            data(isnan(data)) = 0; %replace nans by zeros
+
             pointsInBlock = obj.blockSizeSec*obj.samplingRate;
             nBlocks = floor(length(data)/pointsInBlock);
             ind = 1;
@@ -166,6 +170,8 @@ classdef SpikeWaveDetectorClass < handle
                     else
                         pointsPassedThreshAmplitude = true(1,nCurrBlock);
                     end
+                    zsAmp = nan(1,nCurrBlock);
+                    pointsPassedThreshAmplitudeLowThresh = false(1,nCurrBlock);
                 end
                 
                 % gradient
@@ -180,6 +186,8 @@ classdef SpikeWaveDetectorClass < handle
                     else
                         pointsPassedThreshGradient = true(1,nCurrBlock);
                     end
+                    zsGrad = nan(1,nCurrBlock);
+                    pointsPassedThreshGradientLowThresh = false(1,nCurrBlock);
                 end
                 
                 
@@ -200,6 +208,8 @@ classdef SpikeWaveDetectorClass < handle
                     else
                         pointsPassedThreshEnv = true(1,nCurrBlock);
                     end
+                    zsEnv = nan(1,nCurrBlock);
+                    pointsPassedThreshEnvLowThresh = false(1,nCurrBlock);
                 end
                 
                 % conjunction of amplitude & gradient with lower thresholds
@@ -226,6 +236,10 @@ classdef SpikeWaveDetectorClass < handle
                     %are met
                     pointsPassedThresh = pointsPassedThreshEnv & pointsPassedThreshGradient & pointsPassedThreshAmplitude;
                 end
+                % ensure only NREM detections, if sleep scoring passed
+                blockMask = nremMask((iBlock-1)*pointsInBlock+1:iBlock*pointsInBlock);
+                pointsPassedThresh = pointsPassedThresh & blockMask(:)'; 
+
                                
                 %findSequence is called in order to check whether there is
                 %a sequence of points lasting X ms to pass the threshold
@@ -254,7 +268,11 @@ classdef SpikeWaveDetectorClass < handle
                                     ~isempty(strfind(pointsPassedThreshAmplitude(allPeakInds{iPeak}),seqToFind)) ~isempty(strfind(pointsPassedThreshGradient(allPeakInds{iPeak}),seqToFind)) ...
                                     ~isempty(strfind(pointsPassedThreshAmpGradLowThresh(allPeakInds{iPeak}),seqToFind)) ~isempty(strfind(pointsPassedThreshAmpEnvLowThresh(allPeakInds{iPeak}),seqToFind))];
                             end
-                            currZscoresPerPeaksMax = [currZscoresPerPeaksMax; max(zsEnv(allPeakInds{iPeak})) max(zsGrad(allPeakInds{iPeak})) max(zsAmp(allPeakInds{iPeak}))];
+                            % currZscoresPerPeaksMax = [currZscoresPerPeaksMax; max(zsEnv(allPeakInds{iPeak})) max(zsGrad(allPeakInds{iPeak})) max(zsAmp(allPeakInds{iPeak}))];
+                            currZscoresPerPeaksMax = [currZscoresPerPeaksMax; ...
+                                                        max(zsEnv(allPeakInds{iPeak}), [], 'omitnan'), ...
+                                                        max(zsGrad(allPeakInds{iPeak}), [], 'omitnan'), ...
+                                                        max(zsAmp(allPeakInds{iPeak}),  [], 'omitnan')];
                             currIndsPerPeak{iPeak} = allPeakInds{iPeak};
                             currZscoresPerPeaksEnv{iPeak} = zsEnv(allPeakInds{iPeak});
                             currZscoresPerPeaksAmp{iPeak} = zsAmp(allPeakInds{iPeak});
