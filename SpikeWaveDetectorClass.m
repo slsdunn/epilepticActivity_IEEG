@@ -141,7 +141,7 @@ classdef SpikeWaveDetectorClass < handle
                 nremMask = true(size(data));
             end
 
-            zsAmp_all = zscore(data,'omitnan'); % zscore over the entire NREM session/clean data   
+            zsAmp_all = (data - mean(data,'omitnan')) / std(data,'omitnan'); % zscore over the entire NREM session/clean data (zscore 'omitnan' is not supported in R2023a)   
             
             data(isnan(data)) = 0; %replace nans by zeros
 
