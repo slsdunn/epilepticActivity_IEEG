@@ -16,16 +16,19 @@ function debugPlotIEDMetrics(obj, data, sleepScoringVec, suspectTimesMs)
     data_orig = data;
     data_mask = data;
 
-    % Sleep masking (like detectTimes)
+    % Sleep masking (like detectTimes): non-NREM set to NaN so it is left out of the z-score
     if useSleep
-        data_mask(sleepScoringVec(:)' ~= obj.NREM) = 0;
+        nremMask = (sleepScoringVec(:)' == obj.NREM);
+        data_mask(~nremMask) = NaN;
+    else
+        nremMask = true(1, T);
     end
+
+    % Global amplitude z-score over NREM/clean data (matches detectTimes)
+    zsAmp_all = (data_mask - mean(data_mask,'omitnan')) / std(data_mask,'omitnan');
 
     % Replace NaNs with 0 for processing
     data_mask(isnan(data_mask)) = 0;
-
-    % Global amplitude z-score over masked data (matches detectTimes)
-    zsAmp_all = zscore(data_mask);
 
     % Holders
     zsEnv_all    = nan(1, T);
@@ -42,8 +45,6 @@ function debugPlotIEDMetrics(obj, data, sleepScoringVec, suspectTimesMs)
 
     ptsPerBlock  = obj.blockSizeSec * sr;
     nBlocks      = floor(T / ptsPerBlock);
-
-    detected_peaks = [];
 
     for iBlock = 1:nBlocks
         idx0 = (iBlock-1)*ptsPerBlock + 1;
@@ -96,6 +97,8 @@ function debugPlotIEDMetrics(obj, data, sleepScoringVec, suspectTimesMs)
         else
             pts_final = pts_e & pts_g & pts_amp;
         end
+        % only NREM detections, if sleep scoring passed (matches detectTimes)
+        pts_final = pts_final & nremMask(idx0:idx1);
 
         % Save
         zsEnv_all(idx0:idx1)    = zsE;
@@ -109,15 +112,14 @@ function debugPlotIEDMetrics(obj, data, sleepScoringVec, suspectTimesMs)
         pass_conj_ag(idx0:idx1) = pts_ag;
         pass_conj_ae(idx0:idx1) = pts_ae;
         pass_final(idx0:idx1)   = pts_final;
+    end
 
-        % Recreate peaks for plotting
-        if any(pts_final)
-            blkPeaks = localPeaksFromMask(block, pts_final, obj.samplingRate, ...
-                                            obj.minLengthSpike, obj.maxLengthSpike, obj.minDistSpikes);
-            if ~isempty(blkPeaks)
-                detected_peaks = [detected_peaks, (blkPeaks + idx0 - 1)];
-            end
-        end
+    % Detected peaks from the detector itself, so they match exactly
+    % (includes findSequences grouping and the NaN-vicinity rejection)
+    if useSleep
+        detected_peaks = obj.detectTimes(data_orig, false, sleepScoringVec);
+    else
+        detected_peaks = obj.detectTimes(data_orig, false);
     end
 
     % --------- Plots
@@ -147,7 +149,7 @@ function debugPlotIEDMetrics(obj, data, sleepScoringVec, suspectTimesMs)
     yline(obj.SDthresholdConjAmp,'k--','Amp low');
     if ~isempty(detected_peaks), xline((detected_peaks-1)./sr, ':'); end
     if ~isempty(suspectTimesMs), xline(suspectTimesMs./1000, '--'); end
-    ylabel('z(Amp)'); title('Amplitude z-score (global on masked data)'); xlim([tsec(1), tsec(end)]); grid on;
+    ylabel('z(Amp)'); title('Amplitude z-score (global on NREM/clean data)'); xlim([tsec(1), tsec(end)]); grid on;
 
     % 4) Grad z
     nexttile;
@@ -181,53 +183,4 @@ function debugPlotIEDMetrics(obj, data, sleepScoringVec, suspectTimesMs)
     ax = findall(gcf,'Type','axes'); linkaxes(ax,'x');
 
 
-end
-
-
-function blkPeaks = localPeaksFromMask(block, mask, sr, minLenMs, maxLenMs, minDistMs)
-    % convert ms->samples
-    minLen  = max(1, round(minLenMs  * sr / 1000));  % at 2 kHz: 1 ms -> 2 samples
-    maxLen  = round(maxLenMs * sr / 1000);
-    minDist = round(minDistMs* sr / 1000);
-
-    % find contiguous runs where mask==1
-    d = diff([false, mask, false]);
-    starts = find(d==1);
-    ends   = find(d==-1) - 1;
-
-    % enforce min length
-    lens = ends - starts + 1;
-    keep = lens >= minLen;
-    starts = starts(keep); ends = ends(keep);
-
-    % merge runs with small gaps (<= minDist)
-    if ~isempty(starts)
-        M_st = []; M_en = [];
-        st = starts(1); en = ends(1);
-        for k = 2:numel(starts)
-            if (starts(k) - en - 1) <= minDist
-                en = ends(k);                % merge
-            else
-                M_st(end+1) = st; %#ok<AGROW>
-                M_en(end+1) = en; %#ok<AGROW>
-                st = starts(k); en = ends(k);
-            end
-        end
-        M_st(end+1) = st; M_en(end+1) = en;
-        starts = M_st; ends = M_en;
-    end
-
-    % drop overly long runs (> maxLen)
-    if ~isnan(maxLen)
-        lens = ends - starts + 1;
-        keep = lens <= maxLen;
-        starts = starts(keep); ends = ends(keep);
-    end
-
-    % choose “peak” as argmax of the raw block within each run (matches class)
-    blkPeaks = zeros(1, numel(starts));
-    for k = 1:numel(starts)
-        [~, idx] = max(block(starts(k):ends(k)));
-        blkPeaks(k) = starts(k) + idx - 1;
-    end
 end
